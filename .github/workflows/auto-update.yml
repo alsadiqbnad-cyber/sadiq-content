@@ -1,0 +1,58 @@
+name: Auto Update Nasheeds JSON
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - '**.mp3'
+      - '**.m4a'
+
+permissions:
+  contents: write
+
+jobs:
+  update-json:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate nasheeds.json
+        run: |
+          python3 -c '
+          import os, json, urllib.parse, re
+
+          user = "alsadiqbnad-cyber"
+          repo = "sadiq-content"
+          branch = "main"
+
+          files = [f for f in os.listdir(".") if f.lower().endswith((".mp3", ".m4a"))]
+          files.sort(key=lambda x: os.path.getmtime(x))
+
+          nasheeds = []
+          for f in files:
+              # تنظيف الاسم ليظهر كعنوان جميل في التطبيق
+              clean = re.sub(r"\.(mp3|m4a)$", "", f, flags=re.IGNORECASE)
+              clean = re.sub(r"\((MP3|M4A)[^)]*\)?", "", clean, flags=re.IGNORECASE)
+              clean = clean.replace("_", " ").strip(" -_")
+              
+              category = "زهرات فرقة الصادق الإنشادية" if "زهرات" in clean or "زاهرات" in clean else "فرقة الصادق الإنشادية"
+              encoded = urllib.parse.quote(f)
+              url = f"https://raw.githubusercontent.com/{user}/{repo}/{branch}/{encoded}"
+              
+              nasheeds.append({
+                  "title": clean,
+                  "category": category,
+                  "url": url
+              })
+
+          with open("nasheeds.json", "w", encoding="utf-8") as out:
+              json.dump(nasheeds, out, ensure_ascii=False, indent=2)
+          '
+
+      - name: Commit updated JSON
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add nasheeds.json
+          git diff --staged --quiet || git commit -m "تحديث قائمة الأناشيد تلقائياً"
+          git push
