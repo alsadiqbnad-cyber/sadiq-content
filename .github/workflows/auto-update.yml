@@ -1,11 +1,12 @@
-name: Auto Update Nasheeds JSON
+name: Auto Update Nasheeds JSON & Covers
 
 on:
   push:
     branches: [ "main" ]
-    paths:
-      - '**.mp3'
-      - '**.m4a'
+    paths-ignore:
+      - 'nasheeds.json'
+      - 'covers/**'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -16,43 +17,116 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Generate nasheeds.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Audio Metadata Tools
+        run: pip install mutagen pillow
+
+      - name: Extract Covers & Update nasheeds.json
         run: |
           python3 -c '
-          import os, json, urllib.parse, re
+          import os, json, hashlib, urllib.parse
+          from io import BytesIO
+          from PIL import Image
+          import mutagen
+          from mutagen.mp3 import MP3
+          from mutagen.id3 import ID3
+          from mutagen.mp4 import MP4
 
-          user = "alsadiqbnad-cyber"
-          repo = "sadiq-content"
-          branch = "main"
+          REPO_RAW = "https://raw.githubusercontent.com/alsadiqbnad-cyber/sadiq-content/main"
+          os.makedirs("covers", exist_ok=True)
 
-          files = [f for f in os.listdir(".") if f.lower().endswith((".mp3", ".m4a"))]
-          files.sort(key=lambda x: os.path.getmtime(x))
+          # قراءة البيانات الموجودة سابقاً للحفاظ على الكلمات والتفاصيل
+          existing = {}
+          if os.path.exists("nasheeds.json"):
+              try:
+                  with open("nasheeds.json", "r", encoding="utf-8") as f:
+                      for item in json.load(f):
+                          if "url" in item:
+                              existing[urllib.parse.unquote(item["url"])] = item
+              except Exception:
+                  pass
 
-          nasheeds = []
-          for f in files:
-              # تنظيف الاسم ليظهر كعنوان جميل في التطبيق
-              clean = re.sub(r"\.(mp3|m4a)$", "", f, flags=re.IGNORECASE)
-              clean = re.sub(r"\((MP3|M4A)[^)]*\)?", "", clean, flags=re.IGNORECASE)
-              clean = clean.replace("_", " ").strip(" -_")
-              
-              category = "زهرات فرقة الصادق الإنشادية" if "زهرات" in clean or "زاهرات" in clean else "فرقة الصادق الإنشادية"
-              encoded = urllib.parse.quote(f)
-              url = f"https://raw.githubusercontent.com/{user}/{repo}/{branch}/{encoded}"
-              
-              nasheeds.append({
-                  "title": clean,
-                  "category": category,
-                  "url": url
-              })
+          def extract_cover(audio_path, file_hash):
+              cover_bytes = None
+              try:
+                  ext = os.path.splitext(audio_path)[1].lower()
+                  if ext == ".mp3":
+                      tags = ID3(audio_path)
+                      for tag in tags.values():
+                          if tag.FrameID == "APIC":
+                              cover_bytes = tag.data
+                              break
+                  elif ext in [".m4a", ".mp4"]:
+                      audio = MP4(audio_path)
+                      covr = audio.tags.get("covr") if audio.tags else None
+                      if covr:
+                          cover_bytes = bytes(covr[0])
+                  else:
+                      f = mutagen.File(audio_path)
+                      if f and getattr(f, "pictures", None):
+                          cover_bytes = f.pictures[0].data
+              except Exception:
+                  pass
 
-          with open("nasheeds.json", "w", encoding="utf-8") as out:
-              json.dump(nasheeds, out, ensure_ascii=False, indent=2)
+              if cover_bytes:
+                  try:
+                      img = Image.open(BytesIO(cover_bytes)).convert("RGB")
+                      img.thumbnail((600, 600))
+                      out_path = f"covers/{file_hash}.jpg"
+                      img.save(out_path, "JPEG", quality=82, optimize=True)
+                      return f"{REPO_RAW}/{out_path}"
+                  except Exception:
+                      pass
+              return ""
+
+          audio_files = []
+          for root, _, files in os.walk("."):
+              if ".git" in root or "covers" in root:
+                  continue
+              for fn in files:
+                  if fn.lower().endswith((".mp3", ".m4a")):
+                      rel = os.path.relpath(os.path.join(root, fn), ".").replace("\\", "/")
+                      audio_files.append(rel)
+
+          audio_files.sort()
+          result = []
+
+          for rel in audio_files:
+              encoded_path = "/".join(urllib.parse.quote(p) for p in rel.split("/"))
+              full_url = f"{REPO_RAW}/{encoded_path}"
+              file_hash = hashlib.md5(rel.encode("utf-8")).hexdigest()[:12]
+              cover_url = extract_cover(rel, file_hash)
+
+              old = existing.get(f"{REPO_RAW}/{rel}", {})
+              base_title = os.path.splitext(os.path.basename(rel))[0].replace("_", " ")
+
+              entry = {
+                  "title": old.get("title") or base_title,
+                  "category": old.get("category") or "إصدارات فرقة الصادق",
+                  "performer": old.get("performer") or "فرقة الصادق الإنشادية",
+                  "poet": old.get("poet") or "غير محدد",
+                  "composer": old.get("composer") or "غير محدد",
+                  "arranger": old.get("arranger") or "غير محدد",
+                  "sound_eng": old.get("sound_eng") or "غير محدد",
+                  "youtube": old.get("youtube") or "",
+                  "year": old.get("year") or "2026",
+                  "lyrics": old.get("lyrics") or "لم تُضف كلمات هذه الأنشودة بعد.",
+                  "image": cover_url or old.get("image") or "",
+                  "url": full_url
+              }
+              result.append(entry)
+
+          with open("nasheeds.json", "w", encoding="utf-8") as f:
+              json.dump(result, f, ensure_ascii=False, indent=2)
           '
 
-      - name: Commit updated JSON
+      - name: Commit Changes
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add nasheeds.json
-          git diff --staged --quiet || git commit -m "تحديث قائمة الأناشيد تلقائياً"
+          git add nasheeds.json covers/
+          git diff --staged --quiet || git commit -m "Auto update nasheeds and extracted covers"
           git push
