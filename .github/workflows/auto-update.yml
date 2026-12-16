@@ -24,21 +24,19 @@ jobs:
       - name: Install Audio Metadata Tools
         run: pip install mutagen pillow
 
-      - name: Extract Covers & Update nasheeds.json
+      - name: Extract Folders, Covers & Update nasheeds.json
         run: |
           python3 -c '
           import os, json, hashlib, urllib.parse
           from io import BytesIO
           from PIL import Image
           import mutagen
-          from mutagen.mp3 import MP3
           from mutagen.id3 import ID3
           from mutagen.mp4 import MP4
 
           REPO_RAW = "https://raw.githubusercontent.com/alsadiqbnad-cyber/sadiq-content/main"
           os.makedirs("covers", exist_ok=True)
 
-          # قراءة البيانات الموجودة سابقاً للحفاظ على الكلمات والتفاصيل
           existing = {}
           if os.path.exists("nasheeds.json"):
               try:
@@ -95,17 +93,32 @@ jobs:
           result = []
 
           for rel in audio_files:
-              encoded_path = "/".join(urllib.parse.quote(p) for p in rel.split("/"))
+              parts = rel.split("/")
+              # تحديد التبويب الرئيسي والمجلد الفرعي من مسار الملف
+              if len(parts) >= 3:
+                  main_tab = parts[0]
+                  sub_folder = parts[1]
+              elif len(parts) == 2:
+                  main_tab = parts[0]
+                  sub_folder = ""
+              else:
+                  main_tab = "إصدارات عامة"
+                  sub_folder = ""
+
+              encoded_path = "/".join(urllib.parse.quote(p) for p in parts)
               full_url = f"{REPO_RAW}/{encoded_path}"
               file_hash = hashlib.md5(rel.encode("utf-8")).hexdigest()[:12]
               cover_url = extract_cover(rel, file_hash)
 
               old = existing.get(f"{REPO_RAW}/{rel}", {})
-              base_title = os.path.splitext(os.path.basename(rel))[0].replace("_", " ")
+              base_title = os.path.splitext(parts[-1])[0].replace("_", " ")
+              cat_display = f"{main_tab} • {sub_folder}" if sub_folder else main_tab
 
               entry = {
                   "title": old.get("title") or base_title,
-                  "category": old.get("category") or "إصدارات فرقة الصادق",
+                  "main_tab": main_tab,
+                  "sub_folder": sub_folder,
+                  "category": cat_display,
                   "performer": old.get("performer") or "فرقة الصادق الإنشادية",
                   "poet": old.get("poet") or "غير محدد",
                   "composer": old.get("composer") or "غير محدد",
@@ -128,5 +141,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add nasheeds.json covers/
-          git diff --staged --quiet || git commit -m "Auto update nasheeds and extracted covers"
+          git diff --staged --quiet || git commit -m "Auto update nasheeds with folders and covers"
           git push
